@@ -9,6 +9,7 @@ export function FloatingTools({ children, overlay, title = "台词", forceFloati
   const [floating, setFloating] = useState(false);
   const [position, setPosition] = useState({ x: title === "计时器" ? 620 : 160, y: title === "计时器" ? 90 : 350 });
   const [size, setSize] = useState<ToolSize | null>(initialSize ?? null);
+  const [resized, setResized] = useState(false);
   const [pip, setPip] = useState<Window | null>(null);
   const [error, setError] = useState("");
   const pipRef = useRef<Window | null>(null);
@@ -59,7 +60,7 @@ export function FloatingTools({ children, overlay, title = "台词", forceFloati
   const viewportHeight = typeof window === "undefined" ? 768 : window.innerHeight;
   const top = Math.max(0, Math.min(position.y, viewportHeight - 280));
   const tools = <div ref={frameRef} hidden={hidden} aria-label={`${title}窗口`} className={`floating-tools ${detached ? "is-floating" : ""} ${reading ? "reading-surface" : ""} ${dock ? "dock-surface" : ""} ${title === "计时器" ? "timer-surface" : ""} ${surface ? `${surface}-surface` : ""}`} style={{ ...(detached ? { left: Math.min(position.x, Math.max(0, (typeof window === "undefined" ? 1024 : window.innerWidth) - (size?.width ?? (title === "计时器" ? 340 : 460)))), top, maxHeight: Math.max(190, viewportHeight - top - 90) } : {}), ...(!dock && !pip && size ? size : {}) }}>
-    <div className="floating-bar">
+    <div className="floating-bar" data-resized={resized}>
       <button className="icon-button drag-grip" title={`拖动${title}`} disabled={!!pip || dock} onPointerDown={event => {
         const rect = frameRef.current!.getBoundingClientRect();
         if (!detached) { setPosition({ x: rect.left, y: rect.top }); setFloating(true); }
@@ -86,7 +87,7 @@ export function FloatingTools({ children, overlay, title = "台词", forceFloati
       const startX = event.clientX, startY = event.clientY;
       const nextSize = (x: number, y: number) => ({ width: Math.max(260, Math.min(window.innerWidth - Math.max(0, rect.left) - 8, rect.width + x - startX)), height: Math.max(title === "计时器" ? 190 : 260, Math.min(window.innerHeight - Math.max(0, rect.top) - 90, rect.height + y - startY)) });
       target.setPointerCapture(event.pointerId);
-      target.onpointermove = move => setSize(nextSize(move.clientX, move.clientY));
+      target.onpointermove = move => { setResized(true); setSize(nextSize(move.clientX, move.clientY)); };
       target.onpointerup = up => { const next = nextSize(up.clientX, up.clientY); setSize(next); onResize?.(next); target.onpointermove = null; target.onpointerup = null; target.onpointercancel = null; };
       target.onpointercancel = () => { target.onpointermove = null; target.onpointerup = null; target.onpointercancel = null; };
     }}><MoveDiagonal2 size={17} /></button>}

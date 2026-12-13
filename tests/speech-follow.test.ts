@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findSpeechProgress, normalizeSpeechText, progressToSection } from "@/lib/speech-follow";
+import { findSpeechProgress, indexScript, matchSpeech, normalizeSpeechText, progressToSection, readingPosition } from "@/lib/speech-follow";
 
 describe("speech-follow matching", () => {
   it("normalizes Chinese and English punctuation", () => {
@@ -34,5 +34,30 @@ describe("speech-follow matching", () => {
     expect(progressToSection(0, 5)).toBe(0);
     expect(progressToSection(0.55, 5)).toBe(2);
     expect(progressToSection(1, 5)).toBe(4);
+  });
+
+  it("tracks interim words inside long, uneven paragraphs and single newlines", () => {
+    const script = "开场。\n今天我们分享一个很长很长的真实案例。\n结尾。";
+    const index = indexScript(script, "zh-CN");
+    const start = matchSpeech(index.source, "开场今天我们", "zh-CN", 0);
+    expect(readingPosition(index, start.progress, 3)).toEqual({ paragraph: 1, cue: 1, offset: 4 });
+    const next = matchSpeech(index.source, "长的真实案例", "zh-CN", start.progress);
+    expect(readingPosition(index, next.progress, 3)).toEqual({ paragraph: 1, cue: 1, offset: "今天我们分享一个很长很长的真实案例".length });
+  });
+
+  it("responds to short English and Chinese partials without jumping to distant phrases", () => {
+    expect(findSpeechProgress("Hello, everyone", "hello", "en-US").matched).toBe(true);
+    expect(findSpeechProgress("大家好，今天", "大家好", "zh-CN").matched).toBe(true);
+    const index = indexScript("开场白".repeat(100) + "这是演讲最后的总结部分", "zh-CN");
+    expect(matchSpeech(index.source, "总结部分", "zh-CN", 0).matched).toBe(false);
+    expect(matchSpeech(index.source, "这是演讲最后的总结部分", "zh-CN", 0).progress).toBe(1);
+  });
+
+  it("does not advance on repeated recognition and maps punctuation to displayed offsets", () => {
+    const index = indexScript("Hello, AI! Hello, AI! Good morning.", "en-US");
+    const start = matchSpeech(index.source, "Hello AI", "en-US", 0);
+    expect(readingPosition(index, start.progress, 2).offset).toBe(9);
+    expect(matchSpeech(index.source, "Hello AI", "en-US", start.progress).progress).toBe(start.progress);
+    expect(matchSpeech(index.source, "Hello AI Hello AI", "en-US", start.progress).progress).toBeGreaterThan(start.progress);
   });
 });

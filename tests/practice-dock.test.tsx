@@ -43,7 +43,7 @@ describe("touch practice dock", () => {
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "跨页面悬浮" }));
     expect(p.toggleTimerPinned).toHaveBeenCalledOnce();
   });
-  it("requires start confirmation and removes scroll mode switches in practice", async () => {
+  it("keeps mode controls in the script menu during practice", async () => {
     const p = props(); const { rerender } = render(<PracticeDock {...p} startRequested />);
     const dialog = screen.getByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "匀速滚动" }));
@@ -52,9 +52,16 @@ describe("touch practice dock", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "开始本轮" }));
     await waitFor(() => expect(p.start).toHaveBeenCalledOnce());
     rerender(<PracticeDock {...p} practicing />);
-    fireEvent.click(screen.getByRole("button", { name: "台词" }));
-    expect(screen.queryByRole("button", { name: "语音跟随" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "匀速滚动" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "台词" }));
+    fireEvent.click(screen.getByRole("button", { name: "匀速滚动" }));
+    expect(p.changeScrollMode).toHaveBeenCalledTimes(2);
+    expect(p.stop).not.toHaveBeenCalled();
+  });
+  it("does not ask for scrolling settings when speaking from memory", () => {
+    render(<PracticeDock {...props()} startRequested hideScrollOptions />);
+    expect(screen.queryByText("语音跟随")).not.toBeInTheDocument();
+    expect(screen.getByText("开始本轮")).toBeVisible();
   });
   it("routes input device choices, blocks changes while recording, and explains system output", () => {
     const p = props(); const { rerender } = render(<PracticeDock {...p} />);

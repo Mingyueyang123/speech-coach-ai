@@ -25,7 +25,8 @@ import { buildLocalGoalPlan, createPracticeRounds, DEFAULT_PROFILE, nextRoundInd
 import { HUMOR_METHODS, HUMOR_SOURCES } from "@/lib/humor";
 import { chunkText, inspirationDocumentId, materialToKnowledgeDocument, parseKnowledgeFile, searchKnowledge } from "@/lib/knowledge";
 import { getScenario, getScenarioByKind, SCENARIOS } from "@/lib/scenarios";
-import { findSpeechProgress, progressToSection } from "@/lib/speech-follow";
+import { indexScript, matchSpeech, type ScriptIndex } from "@/lib/speech-follow";
+import { LiveTranscript, ReadingText } from "@/components/ReadingText";
 import type {
   AppPreferences, AudienceIntensity, ConversationTurn, GoalPlan,
   HumorMaterial, KnowledgeDocument, PracticeScenario,
@@ -114,7 +115,6 @@ export function SpeechCoachApp() {
     return () => window.clearTimeout(timer);
   }, [notice]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const scrollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const startedAtRef = useRef(0);
   const spokenTextRef = useRef("");
   const progressRef = useRef(0);
@@ -154,8 +154,7 @@ export function SpeechCoachApp() {
   const scenario = useMemo(() => activeScriptVersion ? { ...sourceScenario, script: activeScriptVersion.script, cues: activeScriptVersion.cues, knowledgeDocumentIds: activeScriptVersion.sourceDocumentIds } : sourceScenario, [sourceScenario, activeScriptVersion]);
 
   const teleprompterMode: TeleprompterMode = roundIndex === 1 ? "full" : roundIndex === 2 ? "cues" : "hidden";
-  const scriptParagraphs = useMemo(() => scenario.script.split(/\n\s*\n/).filter(Boolean), [scenario.script]);
-  const activeSection = progressToSection(speechProgress, teleprompterMode === "cues" ? scenario.cues.length : scriptParagraphs.length);
+  const scriptIndex = useMemo(() => indexScript(scenario.script, scenario.language), [scenario.script, scenario.language]);
   const knowledgeContext = useMemo(() => {
     const selected = activeScriptVersion || scenario.knowledgeDocumentIds.length
       ? documents.filter((document) => scenario.knowledgeDocumentIds.includes(document.id))
@@ -195,11 +194,6 @@ export function SpeechCoachApp() {
     return () => window.clearTimeout(handle);
   }, [reloadLocalData]);
 
-  useEffect(() => {
-    if (!isPracticing || scrollMode !== "manual" || scrollSpeed === 0 || teleprompterMode === "hidden") return;
-    scrollRef.current = setInterval(() => teleprompterRef.current?.scrollBy({ top: scrollSpeed, behavior: "smooth" }), 120);
-    return () => { if (scrollRef.current) clearInterval(scrollRef.current); };
-  }, [isPracticing, scrollMode, scrollSpeed, teleprompterMode]);
 
   const savePreferences = useCallback(async (patch: Partial<AppPreferences>) => {
     const next = { ...preferences, ...patch, id: "app-preferences" as const, updatedAt: new Date().toISOString() };
@@ -210,29 +204,16 @@ export function SpeechCoachApp() {
 
   const setSpeechMatch = useCallback((spoken: string, final: boolean) => {
     if (speechModeRef.current !== "speech") return;
-    if (spoken.trim().length < (scenario.language === "en-US" ? 8 : 4)) return;
-    const match = findSpeechProgress(scenario.script, spoken, scenario.language, progressRef.current);
+    const match = matchSpeech(scriptIndex.source, spoken, scenario.language, progressRef.current);
     if (!match.matched) {
-      if (!final) return;
-      missedMatchesRef.current += 1;
-      setSpeechStatus(`正在重新定位 ${missedMatchesRef.current}/4`);
-      if (missedMatchesRef.current >= 4) {
-        setSpeechStatus("识别连续偏离，已切到匀速滚动");
-        setNotice("语音跟随暂时无法定位台词，已暂停自动滚动，可手动调整。");
-        setScrollSpeed(0);
-        void savePreferences({ scrollMode: "manual" });
-      }
+      if (final && ++missedMatchesRef.current >= 2) setSpeechStatus("等待匹配");
       return;
     }
     missedMatchesRef.current = 0;
     progressRef.current = match.progress;
     setSpeechProgress(match.progress);
     setSpeechStatus(`已跟随 ${Math.round(match.progress * 100)}%`);
-    const count = teleprompterMode === "cues" ? scenario.cues.length : scriptParagraphs.length;
-    teleprompterRef.current
-      ?.querySelector(`[data-teleprompter-section="${progressToSection(match.progress, count)}"]`)
-      ?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [savePreferences, scenario, scriptParagraphs.length, teleprompterMode]);
+  }, [scenario.language, scriptIndex]);
 
   useEffect(() => { followRef.current = setSpeechMatch; speechModeRef.current = scrollMode; }, [setSpeechMatch, scrollMode]);
 
@@ -250,7 +231,7 @@ export function SpeechCoachApp() {
     const failed = (message: string) => {
       if (!practicingRef.current) return;
       controller.abort(); recognitionRef.current = null;
-      setSpeechStatus("语音跟随暂停"); setAiStatus(message); setRecognitionDisconnected(true); setScrollSpeed(0);
+      setSpeechStatus("识别断开"); setAiStatus(message); setRecognitionDisconnected(true);
     };
     try {
       const connection = await startRecognizer({ provider: settings.bindings.recognition, stream, language: scenario.language, signal: controller.signal,
@@ -264,7 +245,7 @@ export function SpeechCoachApp() {
             addTurn({ id: update.id, role: "speaker", text: update.text, timestampMs: Date.now() });
           }
           setInterimTranscript(update.final ? "" : update.text);
-          followRef.current(`${spokenTextRef.current} ${update.final ? "" : update.text}`, update.final);
+          followRef.current(`${spokenTextRef.current.slice(-160)} ${update.final ? "" : update.text.slice(-160)}`, update.final);
         },
       });
       if (!practicingRef.current || controller.signal.aborted) await connection.stop();
@@ -310,7 +291,8 @@ export function SpeechCoachApp() {
       startRecording();
       practicingRef.current = true;
       setIsPracticing(true);
-      setNotice(`第 ${roundIndex} 轮进行中：${ROUND_LABELS[teleprompterMode]}。`);
+      setRecognitionDisconnected(false);
+      setSpeechStatus("连接中");
       timerRef.current = setInterval(() => setElapsed(Math.floor((Date.now() - startedAtRef.current) / 1000)), 250);
       try {
         const status = await fetch("/api/settings", { signal: AbortSignal.timeout(5000) }).then(r => r.json()) as SettingsStatus;
@@ -448,6 +430,9 @@ export function SpeechCoachApp() {
   };
 
   const changeScrollMode = (mode: ScrollMode) => {
+    speechModeRef.current = mode;
+    missedMatchesRef.current = 0;
+    if (mode === "manual" && scrollSpeed === 0) setScrollSpeed(1);
     setSpeechStatus(mode === "speech" ? "等待语音" : "匀速滚动");
     void savePreferences({ scrollMode: mode });
   };
@@ -580,7 +565,7 @@ export function SpeechCoachApp() {
             reconnectSpeech={() => { if (mediaStream && providerRef.current) void connectSpeech(mediaStream, providerRef.current); }}
             chooseScenario={chooseScenario} scrollMode={scrollMode} changeScrollMode={changeScrollMode}
             speechStatus={speechStatus} speechProgress={speechProgress} teleprompterMode={teleprompterMode}
-            scriptParagraphs={scriptParagraphs} activeSection={activeSection}
+            scriptIndex={scriptIndex}
             teleprompterRef={teleprompterRef} fontSize={fontSize} setFontSize={setFontSize}
             scrollSpeed={scrollSpeed} setScrollSpeed={setScrollSpeed}
           />
@@ -614,7 +599,7 @@ interface PracticeViewProps {
   intensity: AudienceIntensity; setIntensity: (value: AudienceIntensity) => void;
   chooseScenario: (kind: ScenarioKind, language: TrainingLanguage) => void;
   scrollMode: ScrollMode; changeScrollMode: (mode: ScrollMode) => void; speechStatus: string; speechProgress: number;
-  teleprompterMode: TeleprompterMode; scriptParagraphs: string[]; activeSection: number;
+  teleprompterMode: TeleprompterMode; scriptIndex: ScriptIndex;
   teleprompterRef: React.RefObject<HTMLElement | null>;
   fontSize: number; setFontSize: (value: number) => void; scrollSpeed: number; setScrollSpeed: (value: number) => void;
 }
@@ -629,7 +614,7 @@ function PracticeView({
   interimTranscript, requestAudience, intensity, setIntensity, chooseScenario,
   cancelAudience, recognitionDisconnected, connectingSpeech, reconnectSpeech,
   scrollMode, changeScrollMode, speechStatus, speechProgress, teleprompterMode,
-  scriptParagraphs, activeSection, teleprompterRef, fontSize, setFontSize,
+  scriptIndex, teleprompterRef, fontSize, setFontSize,
   scrollSpeed, setScrollSpeed,
 }: PracticeViewProps) {
   const [scriptVisible, setScriptVisible] = useState(true);
@@ -640,12 +625,14 @@ function PracticeView({
   const [timerPinned, setTimerPinned] = useState(false);
   const [startRequested, setStartRequested] = useState(false);
   const roundStates = activeGoal?.rounds ?? createPracticeRounds();
-  const content = teleprompterMode === "cues" ? scenario.cues : scriptParagraphs;
+  const reading = isPracticing && teleprompterMode !== "hidden";
+  const scrollLabel = scrollMode === "manual" ? (scrollSpeed ? "匀速滚动" : "滚动暂停")
+    : recognitionDisconnected ? "识别断开" : speechStatus.includes("已连接") ? "等待语音" : speechStatus;
   return <>
     <div className="round-stepper" aria-label="三轮训练" hidden={!visible}>
       {roundStates.map((round) => <button key={round.index} className={`${round.index === roundIndex ? "active" : ""} ${round.status}`} onClick={() => selectRound(round.index)} disabled={isPracticing}><span>{round.status === "completed" ? <Check size={14} /> : round.index}</span><strong>第 {round.index} 轮</strong><small>{ROUND_LABELS[round.mode]}</small></button>)}
     </div>
-    <div className="practice-layout">
+    <div className={`practice-layout ${reading && scriptVisible ? "reading-layout" : ""}`}>
       <section className="stage-column" hidden={!visible}>
         <FloatingTools title="镜头" surface="camera" hidden={!cameraPanelVisible} initialSize={{ width: cameraWidth || 720, height: cameraHeight + 112 }} onResize={resizeCamera} onHide={() => setCameraPanelVisible(false)}>
           <div className="camera-panel panel">
@@ -669,10 +656,7 @@ function PracticeView({
         <FloatingTools title="听众与转写" surface="audience" hidden={!audiencePanelVisible} initialSize={{ width: 720, height: 330 }} onHide={() => setAudiencePanelVisible(false)}>
         <div className="conversation-panel panel">
           <div className="conversation-actions"><button className="button ghost" onClick={requestAudience} disabled={!isPracticing}><Users size={16} />请听众回应</button><button className="icon-button" title="停止听众配音和待播放内容" onClick={cancelAudience} disabled={!isPracticing}><CircleStop size={18} /></button>{recognitionDisconnected && <button className="button secondary" onClick={reconnectSpeech} disabled={!isPracticing || connectingSpeech}><RotateCcw size={16} />{connectingSpeech ? "连接中" : "重连识别"}</button>}</div>
-          <div className="turn-list">
-            {turns.map((turn) => <div key={turn.id} className={`turn ${turn.role}`}><span>{turn.role === "speaker" ? "你" : turn.role === "audience" ? "听众" : "系统"}</span><p>{turn.text}</p></div>)}
-            {interimTranscript && <div className="turn speaker interim"><span>识别中</span><p>{interimTranscript}</p></div>}
-          </div>
+          <LiveTranscript turns={turns} interim={interimTranscript} />
         </div>
         </FloatingTools>
       </section>
@@ -681,14 +665,15 @@ function PracticeView({
         <FloatingTools title="台词" hidden={!scriptVisible || (!visible && !scriptPinned)} forceFloating={!visible && scriptPinned} reading={isPracticing} onHide={() => setScriptVisible(false)}>
         <section className="teleprompter-panel" ref={teleprompterRef} aria-label="台词正文">
           {!isPracticing && <><div className="panel-head"><div><p className="section-label">{ROUND_LABELS[teleprompterMode]}</p><h2>{scenario.title}</h2></div></div><div className="script-entry-actions"><button className="button secondary" onClick={editScript}><Pencil size={16} />编辑台本</button><button className="button ghost" onClick={importScript}><BookOpen size={16} />从知识库生成</button></div></>}
-          {teleprompterMode === "hidden" ? <div className="hidden-script"><EyeOff size={28} /><strong>台词已隐藏</strong></div> : <div className={`script-text ${teleprompterMode}`} style={{ fontSize: fontSize }}>{content.map((paragraph, index) => <p key={`${index}-${paragraph.slice(0, 12)}`} data-teleprompter-section={index} className={index === activeSection ? "active" : ""}>{teleprompterMode === "cues" ? `${index + 1}. ${paragraph}` : paragraph}</p>)}</div>}
+          {teleprompterMode === "hidden" ? <div className="hidden-script"><EyeOff size={28} /><strong>台词已隐藏</strong></div> :
+            <ReadingText index={scriptIndex} cues={teleprompterMode === "cues" ? scenario.cues : undefined}
+              fontSize={fontSize} running={isPracticing} progress={speechProgress} mode={scrollMode} speed={scrollSpeed} />}
         </section>
         </FloatingTools>
         <FloatingTools title="计时器" hidden={!timerVisible || (!visible && !timerPinned)} forceFloating={!visible && timerPinned} onHide={() => setTimerVisible(false)}><PracticeClock elapsed={elapsed} practicing={isPracticing} targetSeconds={scenario.durationSeconds} /></FloatingTools>
-        {isPracticing && visible && <span className="sr-only" role="status">{speechStatus} · {Math.round(speechProgress * 100)}%</span>}
       </aside>
     </div>
-    <PracticeDock editScript={editScript} importScript={importScript} scenario={scenario} practicing={isPracticing} intensity={intensity} chooseScenario={chooseScenario} setIntensity={setIntensity} devices={devices} setDevices={setDevices} target={scenario.durationSeconds} setTarget={setTarget} scriptVisible={scriptVisible} timerVisible={timerVisible} cameraPanelVisible={cameraPanelVisible} audiencePanelVisible={audiencePanelVisible} scriptPinned={scriptPinned} timerPinned={timerPinned} toggleScript={() => setScriptVisible(!scriptVisible)} toggleTimer={() => setTimerVisible(!timerVisible)} toggleCameraPanel={() => setCameraPanelVisible(!cameraPanelVisible)} toggleAudiencePanel={() => setAudiencePanelVisible(!audiencePanelVisible)} toggleScriptPinned={() => setScriptPinned(!scriptPinned)} toggleTimerPinned={() => setTimerPinned(!timerPinned)} fontSize={fontSize} setFontSize={setFontSize} scrollMode={scrollMode} changeScrollMode={changeScrollMode} scrollSpeed={scrollSpeed} setScrollSpeed={setScrollSpeed} start={startPractice} stop={stopPractice} startRequested={startRequested} cancelStart={() => setStartRequested(false)} requestStart={() => setStartRequested(true)} />
+    <PracticeDock scrollLabel={reading ? scrollLabel : undefined} hideScrollOptions={teleprompterMode === "hidden"} editScript={editScript} importScript={importScript} scenario={scenario} practicing={isPracticing} intensity={intensity} chooseScenario={chooseScenario} setIntensity={setIntensity} devices={devices} setDevices={setDevices} target={scenario.durationSeconds} setTarget={setTarget} scriptVisible={scriptVisible} timerVisible={timerVisible} cameraPanelVisible={cameraPanelVisible} audiencePanelVisible={audiencePanelVisible} scriptPinned={scriptPinned} timerPinned={timerPinned} toggleScript={() => setScriptVisible(!scriptVisible)} toggleTimer={() => setTimerVisible(!timerVisible)} toggleCameraPanel={() => setCameraPanelVisible(!cameraPanelVisible)} toggleAudiencePanel={() => setAudiencePanelVisible(!audiencePanelVisible)} toggleScriptPinned={() => setScriptPinned(!scriptPinned)} toggleTimerPinned={() => setTimerPinned(!timerPinned)} fontSize={fontSize} setFontSize={setFontSize} scrollMode={scrollMode} changeScrollMode={changeScrollMode} scrollSpeed={scrollSpeed} setScrollSpeed={setScrollSpeed} start={startPractice} stop={stopPractice} startRequested={startRequested} cancelStart={() => setStartRequested(false)} requestStart={() => setStartRequested(true)} />
   </>;
 }
 
